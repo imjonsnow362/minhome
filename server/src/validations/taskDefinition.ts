@@ -1,42 +1,144 @@
 import { z } from 'zod'
-import { PREDICATE_OPS, ACTION_TYPES } from '../models/TaskDefinition'
 import { objectId } from './common'
-import { SOT_FIELD_BY_KEY } from '../config/sotSchema'
+import { SOT_FIELD_BY_KEY, SOT_FIELD_KEYS, SotFieldType } from '../config/sotSchema'
+import { readFieldValue } from '../services/ruleEval/fieldValue'
+import { toNumber } from '../services/ruleEval/coerce'
 
-const fieldRef = z.object({ field: z.string().min(1), factor: z.number().finite().optional() })
+export const LIMITS = {
+  watchedKeys: 20,
+  predicates: 20,
+  actions: 10,
+  listValues: 50,
+  subject: 200,
+  body: 5000,
+} as const
 
-const predicate = z
+export const OPS_BY_FIELD_TYPE: Record<SotFieldType, readonly string[]> = {
+  number: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'exists', 'notExists'],
+  date: ['daysUntilLt', 'daysUntilGte', 'exists', 'notExists'],
+  enum: ['eq', 'ne', 'in', 'nin', 'exists', 'notExists'],
+  string: ['eq', 'ne', 'in', 'nin', 'exists', 'notExists'],
+}
+
+const COMPARE_OPS = ['gt', 'gte', 'lt', 'lte']
+const LIST_OPS = ['in', 'nin']
+const EQUALITY_OPS = ['eq', 'ne']
+const PRESENCE_OPS = ['exists', 'notExists']
+
+const sotKey = z.string().refine(k => !!SOT_FIELD_BY_KEY[k], k => ({ message: `unknown SOT field "${k}"` }))
+
+const fieldRef = z.object({ field: z.string().min(1), factor: z.number().finite().optional() }).strict()
+
+export const predicateSchema = z
   .object({
     key: z.string().min(1),
-    op: z.enum(PREDICATE_OPS as unknown as [string, ...string[]]),
+    op: z.string().min(1),
     value: z.any().optional(),
   })
-  .superRefine((p, ctx) => {
-    const bad = (message: string) => ctx.addIssue({ code: 'custom', path: ['value'], message })
-    if (p.op === 'in' || p.op === 'nin') {
-      if (!Array.isArray(p.value) || p.value.length === 0) bad(`${p.op} requires a non-empty list`)
-    } else if (['gt', 'gte', 'lt', 'lte'].includes(p.op) && p.value !== null && typeof p.value === 'object') {
-      if (!fieldRef.safeParse(p.value).success) bad('expected a number or { field, factor }')
-    } else if (p.op === 'daysUntilLt' || p.op === 'daysUntilGte') {
-      if (typeof p.value !== 'number' || !Number.isFinite(p.value)) bad(`${p.op} requires a numeric value`)
+  .transform((p, ctx) => {
+    const fail = (message: string, path: (string | number)[] = ['value']) => {
+      ctx.addIssue({ code: 'custom', path, message })
+      return z.NEVER
+    }
+    const field = SOT_FIELD_BY_KEY[p.key]
+    if (!field) return fail(`unknown SOT field "${p.key}"`, ['key'])
+    if (!OPS_BY_FIELD_TYPE[field.type].includes(p.op)) {
+      return fail(`"${p.op}" cannot be used on ${field.type} field ${p.key} (allowed: ${OPS_BY_FIELD_TYPE[field.type].join(', ')})`, ['op'])
+    }
+
+    const read = (v: unknown, path: (string | number)[]) => {
+      if (v === undefined || v === null) return fail('a value is required', path)
+      try {
+        return readFieldValue(p.key, v)
+      } catch (e) {
+        return fail((e as Error).message, path)
+      }
+    }
+
+    if (PRESENCE_OPS.includes(p.op)) return { key: p.key, op: p.op }
+
+    if (EQUALITY_OPS.includes(p.op)) return { key: p.key, op: p.op, value: read(p.value, ['value']) }
+
+    if (LIST_OPS.includes(p.op)) {
+      if (!Array.isArray(p.value) || p.value.length === 0) return fail(`${p.op} requires a non-empty list`)
+      if (p.value.length > LIMITS.listValues) return fail(`${p.op} list is limited to ${LIMITS.listValues} values`)
+      return { key: p.key, op: p.op, value: p.value.map((v, i) => read(v, ['value', i])) }
+    }
+
+    if (COMPARE_OPS.includes(p.op)) {
+      if (p.value !== null && typeof p.value === 'object') {
+        const ref = fieldRef.safeParse(p.value)
+        if (!ref.success) return fail('expected a number or { field, factor }')
+        if (SOT_FIELD_BY_KEY[ref.data.field]?.type !== 'number') {
+          return fail(`${ref.data.field} is not a numeric SOT field`, ['value', 'field'])
+        }
+        return { key: p.key, op: p.op, value: ref.data }
+      }
+      const n = toNumber(p.value)
+      return n === null ? fail(`expected a number, got ${JSON.stringify(p.value)}`) : { key: p.key, op: p.op, value: n }
+    }
+
+    if (typeof p.value !== 'number' || !Number.isFinite(p.value)) return fail(`${p.op} requires a number of days`)
+    return { key: p.key, op: p.op, value: p.value }
+  })
+
+const PLACEHOLDER = /\{\{\s*(\w+)\s*\}\}/g
+const EMAIL = /^[^\s@{}]+@[^\s@{}]+\.[^\s@{}]+$/
+
+
+const templateText = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .superRefine((text, ctx) => {
+      if (text.trim() === '') ctx.addIssue({ code: 'custom', message: 'must not be blank' })
+      for (const m of text.matchAll(PLACEHOLDER)) {
+        if (!SOT_FIELD_BY_KEY[m[1]]) ctx.addIssue({ code: 'custom', message: `unknown field in template: {{${m[1]}}}` })
+      }
+      if (/\{\{|\}\}/.test(text.replace(PLACEHOLDER, ''))) {
+        ctx.addIssue({ code: 'custom', message: 'malformed {{placeholder}}' })
+      }
+    })
+
+const emailTo = templateText(LIMITS.subject).superRefine((to, ctx) => {
+  if (!to.includes('{{') && !EMAIL.test(to.trim())) {
+    ctx.addIssue({ code: 'custom', message: `"${to}" is not a valid email address` })
+  }
+})
+
+const sendEmailConfig = z.object({ to: emailTo, subject: templateText(LIMITS.subject), body: templateText(LIMITS.body) }).strict()
+
+
+const setFlagConfig = z
+  .object({ flagName: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, 'letters, digits and _ only; must start with a letter'), value: z.boolean() })
+  .strict()
+
+const createNoteConfig = z.object({ body: templateText(LIMITS.body) }).strict()
+
+const setFieldConfig = z
+  .object({ key: sotKey, value: z.any() })
+  .strict()
+  .transform((c, ctx) => {
+    if (c.value === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['value'], message: 'a value is required (use null to clear the field)' })
+      return z.NEVER
+    }
+    try {
+      const v = readFieldValue(c.key, c.value)
+      return { key: c.key, value: v instanceof Date ? v.toISOString() : v }
+    } catch (e) {
+      ctx.addIssue({ code: 'custom', path: ['value'], message: (e as Error).message })
+      return z.NEVER
     }
   })
 
-const action = z
-  .object({
-    type: z.enum(ACTION_TYPES as unknown as [string, ...string[]]),
-    config: z.any().default({}),
-  })
-  .superRefine((a, ctx) => {
-    if (a.type !== 'setField') return
-    const key = a.config?.key
-    if (typeof key !== 'string' || !SOT_FIELD_BY_KEY[key]) {
-      ctx.addIssue({ code: 'custom', path: ['config', 'key'], message: 'setField needs a known SOT key' })
-    }
-    if (a.config?.value === undefined) {
-      ctx.addIssue({ code: 'custom', path: ['config', 'value'], message: 'setField needs a value' })
-    }
-  })
+export const actionSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('sendEmail'), config: sendEmailConfig }),
+  z.object({ type: z.literal('setFlag'), config: setFlagConfig }),
+  z.object({ type: z.literal('createNote'), config: createNoteConfig }),
+  z.object({ type: z.literal('setField'), config: setFieldConfig }),
+])
 
 
 function rejectSelfTrigger(
@@ -55,13 +157,19 @@ function rejectSelfTrigger(
   })
 }
 
+const watchedKeys = z
+  .array(z.string().refine(k => SOT_FIELD_KEYS.includes(k), k => ({ message: `unknown SOT field "${k}"` })))
+  .min(1, 'watch at least one field, otherwise the rule can never fire')
+  .max(LIMITS.watchedKeys)
+  .refine(keys => new Set(keys).size === keys.length, 'duplicate watched fields')
+
 const taskDefinitionShape = z.object({
   customerId: objectId,
-  name: z.string().min(1).max(200),
+  name: z.string().trim().min(1).max(200),
   description: z.string().max(2000).default(''),
-  watchedKeys: z.array(z.string()).default([]),
-  predicates: z.array(predicate).default([]),
-  actions: z.array(action).default([]),
+  watchedKeys,
+  predicates: z.array(predicateSchema).max(LIMITS.predicates).default([]),
+  actions: z.array(actionSchema).min(1, 'a rule needs at least one action').max(LIMITS.actions),
   enabled: z.boolean().default(true),
 })
 
@@ -71,4 +179,10 @@ export const updateTaskDefinitionBody = taskDefinitionShape.partial().superRefin
 
 export const listTaskDefinitionsQuery = z.object({
   customerId: objectId.optional(),
+})
+
+export const dryRunBody = z.object({
+  transactionId: objectId,
+  predicates: z.array(predicateSchema).max(LIMITS.predicates),
+  now: z.coerce.date().optional(),
 })

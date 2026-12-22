@@ -5,6 +5,7 @@ import { Transaction } from '../models/Transaction'
 import { SourceOfTruth } from '../models/SourceOfTruth'
 import { TaskDefinition } from '../models/TaskDefinition'
 import { TaskExecution } from '../models/TaskExecution'
+import { LIMITS } from '../validations/taskDefinition'
 
 const app = buildApp()
 
@@ -138,6 +139,21 @@ describe('creating rules', () => {
     const execs = await TaskExecution.find({ transactionId: txn._id })
     expect(execs).toHaveLength(1)
     expect(execs[0].actionResults?.[0]?.status).toBe('ok')
+  })
+})
+
+describe('rule count cap', () => {
+  it('rejects rules past the per-customer limit, without affecting other customers', async () => {
+    await TaskDefinition.insertMany(
+      Array.from({ length: LIMITS.rulesPerCustomer }, (_, i) => ({ ...validRule({ name: `r${i}` }), customerId: a._id })),
+    )
+    const over = await as(a).post('/api/task-definitions', validRule({ name: 'one too many' }))
+    expect(over.status).toBe(400)
+    expect(over.body.error).toMatch(/at most/i)
+    expect((await as(b).post('/api/task-definitions', validRule())).status).toBe(201)
+    const del = await as(a).delete(`/api/task-definitions/${(await TaskDefinition.findOne({ customerId: a._id }))!._id}`)
+    expect(del.status).toBe(204)
+    expect((await as(a).post('/api/task-definitions', validRule({ name: 'fits now' }))).status).toBe(201)
   })
 })
 

@@ -11,6 +11,7 @@ export const LIMITS = {
   listValues: 50,
   subject: 200,
   body: 5000,
+  rulesPerCustomer: 100,
 } as const
 
 export const OPS_BY_FIELD_TYPE: Record<SotFieldType, readonly string[]> = {

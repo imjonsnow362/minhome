@@ -52,6 +52,9 @@ export const TaskDefinitionController = {
       }
       const body = createTaskDefinitionBody.parse({ ...raw, customerId: req.customerScope ?? raw.customerId })
       if (!(await Customer.exists({ _id: body.customerId }))) throw new BadRequestError('Unknown customer')
+      if ((await TaskDefinition.countDocuments({ customerId: body.customerId })) >= LIMITS.rulesPerCustomer) {
+        throw new BadRequestError(`A customer can have at most ${LIMITS.rulesPerCustomer} rules; delete one first`)
+      }
       await assertNoLoop(body.customerId, { ...body, enabled: body.enabled })
       const created = await TaskDefinition.create(body)
       res.status(201).json(created)

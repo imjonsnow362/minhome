@@ -55,8 +55,10 @@ describe('taskActions.dispatch', () => {
     expect(result.status).toBe('failed')
   })
 
-  it('throws on unknown action type', async () => {
+  it('returns a failed result (never throws) on unknown action type', async () => {
     const ctx = await buildCtx()
-    await expect(dispatch({ type: 'nope' as any, config: {} }, ctx)).rejects.toThrow(/unknown action type/i)
+    const result = await dispatch({ type: 'nope' as any, config: {} }, ctx)
+    expect(result).toMatchObject({ type: 'nope', status: 'failed' })
+    expect(result.detail).toMatch(/unknown action type/i)
   })
 })

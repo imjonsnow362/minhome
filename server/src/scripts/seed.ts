@@ -8,6 +8,7 @@ import { AuditLogEntry } from '../models/AuditLogEntry'
 import { TaskExecution } from '../models/TaskExecution'
 import { EmailLog } from '../models/EmailLog'
 import { Note } from '../models/Note'
+import { buildTaskDefinitions } from './seedRules'
 
 const daysFromNow = (d: number) => {
   const x = new Date()
@@ -65,97 +66,9 @@ async function seedTransactions(customers: Customers) {
 
 async function seedTaskDefinitions(customers: Customers) {
   const { redline, pacificCrest, harborMain } = customers
-  await TaskDefinition.create([
-    {
-      customerId: redline._id,
-      name: 'High-value flag',
-      description: 'Flag transactions over $1M for review.',
-      watchedKeys: ['purchasePrice'],
-      predicates: [{ key: 'purchasePrice', op: 'gte', value: 1000000 }],
-      actions: [{ type: 'setFlag', config: { flagName: 'highValue', value: true } }],
-      enabled: true,
-    },
-    {
-      customerId: redline._id,
-      name: 'High-value email',
-      description: 'Notify the agent on a high-value transaction.',
-      watchedKeys: ['purchasePrice', 'agentEmail'],
-      predicates: [
-        { key: 'purchasePrice', op: 'gte', value: 1000000 },
-        { key: 'agentEmail', op: 'exists' },
-      ],
-      actions: [
-        {
-          type: 'sendEmail',
-          config: {
-            to: '{{agentEmail}}',
-            subject: 'High-value transaction: {{propertyAddress}}',
-            body: 'Heads up — purchase price is now {{purchasePrice}}. Please confirm financing details.',
-          },
-        },
-      ],
-      enabled: true,
-    },
-    {
-      // Pacific Crest wanted the same high-value alert as Redline, but at their own
-      // threshold — so it got copied and tweaked. This is how per-customer rules
-      // are managed today.
-      customerId: pacificCrest._id,
-      name: 'High-value flag',
-      description: 'Flag transactions over $500k for review.',
-      watchedKeys: ['purchasePrice'],
-      predicates: [{ key: 'purchasePrice', op: 'gte', value: 500000 }],
-      actions: [{ type: 'setFlag', config: { flagName: 'highValue', value: true } }],
-      enabled: true,
-    },
-    {
-      customerId: pacificCrest._id,
-      name: 'Inspection reminder',
-      description: 'Add a note when inspection is incomplete and closing is set.',
-      watchedKeys: ['inspectionStatus', 'closingDate'],
-      predicates: [
-        { key: 'inspectionStatus', op: 'ne', value: 'complete' },
-        { key: 'closingDate', op: 'exists' },
-      ],
-      actions: [
-        {
-          type: 'createNote',
-          config: { body: 'Inspection still pending; closing date {{closingDate}}.' },
-        },
-      ],
-      enabled: true,
-    },
-    {
-      customerId: redline._id,
-      name: 'Cash deal flag',
-      description: 'Flag cash deals.',
-      watchedKeys: ['financingType'],
-      predicates: [{ key: 'financingType', op: 'eq', value: 'cash' }],
-      actions: [{ type: 'setFlag', config: { flagName: 'cashDeal', value: true } }],
-      enabled: true,
-    },
-    {
-      customerId: harborMain._id,
-      name: 'Title company missing',
-      description: 'Create a note when title company is missing close to closing.',
-      watchedKeys: ['titleCompany', 'closingDate'],
-      predicates: [
-        { key: 'closingDate', op: 'exists' },
-        { key: 'titleCompany', op: 'notExists' },
-      ],
-      actions: [{ type: 'createNote', config: { body: 'Title company not yet selected.' } }],
-      enabled: true,
-    },
-    {
-      customerId: harborMain._id,
-      name: 'Failed inspection note',
-      description: 'Add a note when an inspection fails.',
-      watchedKeys: ['inspectonStatus'],
-      predicates: [{ key: 'inspectonStatus', op: 'eq', value: 'failed' }],
-      actions: [{ type: 'createNote', config: { body: 'Inspection failed; schedule a re-inspection.' } }],
-      enabled: true,
-    },
-  ])
+  await TaskDefinition.create(
+    buildTaskDefinitions({ redline: redline._id, pacificCrest: pacificCrest._id, harborMain: harborMain._id }),
+  )
 }
 
 async function main() {
@@ -178,8 +91,10 @@ async function main() {
   await mongoose.connection.close()
 }
 
-main().catch(err => {
-  // eslint-disable-next-line no-console
-  console.error(err)
-  process.exit(1)
-})
+if (require.main === module) {
+  main().catch(err => {
+    // eslint-disable-next-line no-console
+    console.error(err)
+    process.exit(1)
+  })
+}

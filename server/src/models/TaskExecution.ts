@@ -21,6 +21,7 @@ const taskExecutionSchema = new Schema(
     executedAt: { type: Date, default: Date.now },
     triggeringChanges: { type: [triggeringChangeSchema], default: [] },
     actionResults: { type: [actionResultSchema], default: [] },
+    skipReason: { type: String },
   },
   { timestamps: false },
 )

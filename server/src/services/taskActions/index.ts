@@ -4,12 +4,16 @@ import type { TaskDefinitionDoc } from '../../models/TaskDefinition'
 import { sendEmail } from './sendEmail'
 import { setFlag } from './setFlag'
 import { createNote } from './createNote'
+import { setField } from './setField'
 
 export type ActionContext = {
   transaction: TransactionDoc
   sot: SourceOfTruthDoc
   taskDefinition: TaskDefinitionDoc
   triggeringChanges: SotChange[]
+  depth?: number
+  chain?: string[]
+  now?: Date
 }
 
 export type ActionResult = {
@@ -24,14 +28,25 @@ const handlers: Record<string, (config: any, ctx: ActionContext) => Promise<Acti
   sendEmail,
   setFlag,
   createNote,
+  setField,
 }
 
+const MAX_DETAIL = 500
+
+
+export function describeError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err)
+  return msg.length > MAX_DETAIL ? `${msg.slice(0, MAX_DETAIL)}…` : msg
+}
+
+
 export async function dispatch(action: Action, ctx: ActionContext): Promise<ActionResult> {
-  const handler = handlers[action.type]
-  if (!handler) throw new Error(`Unknown action type: ${action.type}`)
+  const type = typeof action?.type === 'string' ? action.type : 'unknown'
+  const handler = Object.prototype.hasOwnProperty.call(handlers, type) ? handlers[type] : undefined
+  if (!handler) return { type, status: 'failed', detail: `Unknown action type: ${type}` }
   try {
     return await handler(action.config, ctx)
   } catch (err) {
-    return { type: action.type, status: 'failed', detail: (err as Error).message }
+    return { type, status: 'failed', detail: describeError(err) }
   }
 }

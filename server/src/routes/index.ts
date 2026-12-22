@@ -28,6 +28,8 @@ export function buildApiRouter(): Router {
   r.get('/transactions/:id/audit-log', AuditLogController.listForTransaction)
   r.get('/transactions/:id/task-executions', TaskExecutionController.listForTransaction)
 
+  r.get('/task-definitions/meta', TaskDefinitionController.meta)
+  r.post('/task-definitions/dry-run', TaskDefinitionController.dryRun)
   r.get('/task-definitions', TaskDefinitionController.list)
   r.post('/task-definitions', TaskDefinitionController.create)
   r.get('/task-definitions/:id', TaskDefinitionController.getById)

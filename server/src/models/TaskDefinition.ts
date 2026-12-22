@@ -2,9 +2,11 @@ import { Schema, model, InferSchemaType, HydratedDocument } from 'mongoose'
 
 export const PREDICATE_OPS = [
   'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'exists', 'notExists',
+  'in', 'nin',
+  'daysUntilLt', 'daysUntilGte',
 ] as const
 
-export const ACTION_TYPES = ['sendEmail', 'setFlag', 'createNote'] as const
+export const ACTION_TYPES = ['sendEmail', 'setFlag', 'createNote', 'setField'] as const
 
 const predicateSchema = new Schema(
   {

@@ -4,6 +4,7 @@ import morgan from 'morgan'
 import { env } from './config/env'
 import { connectMongo } from './db'
 import { currentUser } from './middleware/currentUser'
+import { currentCustomer } from './middleware/currentCustomer'
 import { errorHandler } from './middleware/errorHandler'
 import { buildApiRouter } from './routes'
 
@@ -13,6 +14,7 @@ export function buildApp() {
   if (env.NODE_ENV !== 'test') app.use(morgan('dev'))
   app.use(express.json({ limit: '1mb' }))
   app.use(currentUser)
+  app.use(currentCustomer)
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }))
   app.use('/api', buildApiRouter())

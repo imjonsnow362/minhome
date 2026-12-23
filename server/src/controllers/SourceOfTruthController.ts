@@ -31,7 +31,7 @@ export const SourceOfTruthController = {
       // error response: unexpected failures are logged and flagged instead.
       let rulesFailed = false
       try {
-        await taskService.evaluate(id, diff)
+        await taskService.evaluate(id, diff, { editor: req.currentUser.email })
       } catch (err) {
         if (err instanceof HttpError) throw err
         rulesFailed = true

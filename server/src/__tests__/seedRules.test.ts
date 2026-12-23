@@ -8,7 +8,7 @@ import { TaskExecution } from '../models/TaskExecution'
 import { AuditLogEntry } from '../models/AuditLogEntry'
 import { EmailLog } from '../models/EmailLog'
 import { Note } from '../models/Note'
-import { buildTaskDefinitions, RECIPIENTS } from '../scripts/seedRules'
+import { buildTaskDefinitions, CUSTOMER_EMAILS } from '../scripts/seedRules'
 import { createTaskDefinitionBody } from '../validations/taskDefinition'
 
 const app = buildApp()
@@ -18,7 +18,9 @@ let customers: Record<Who, any>
 
 beforeEach(async () => {
   const [redline, pacificCrest, harborMain] = await Customer.create([
-    { name: 'Redline Realty' }, { name: 'Pacific Crest Homes' }, { name: 'Harbor & Main' },
+    { name: 'Redline Realty', notificationEmail: CUSTOMER_EMAILS.redline },
+    { name: 'Pacific Crest Homes', notificationEmail: CUSTOMER_EMAILS.pacificCrest },
+    { name: 'Harbor & Main', notificationEmail: CUSTOMER_EMAILS.harborMain },
   ])
   customers = { redline, pacificCrest, harborMain }
   await TaskDefinition.create(
@@ -118,7 +120,7 @@ describe('Pacific Crest', () => {
     await patch(d, [{ key: 'inspectionStatus', value: 'failed' }])
     const sent = await emails(d)
     expect(sent).toHaveLength(expected)
-    if (expected) expect(sent[0].to).toBe(RECIPIENTS.pacificCrest)
+    if (expected) expect(sent[0].to).toBe(CUSTOMER_EMAILS.pacificCrest)
   })
 
   it('passed or pending inspection on an FHA deal sends nothing', async () => {
@@ -127,10 +129,12 @@ describe('Pacific Crest', () => {
     expect(await emails(d)).toHaveLength(0)
   })
 
-  it('changing financing to FHA after a failed inspection does not send the email (the event is the failure)', async () => {
+  it('switching an already-failed deal to FHA emails once: the condition just became true', async () => {
     const d = await deal('pacificCrest', { inspectionStatus: 'failed', financingType: 'cash' })
     await patch(d, [{ key: 'financingType', value: 'fha' }])
-    expect(await emails(d)).toHaveLength(0)
+    expect(await emails(d)).toHaveLength(1)
+    await patch(d, [{ key: 'financingType', value: 'va' }]) // still true: no second email
+    expect(await emails(d)).toHaveLength(1)
   })
 
   it.each([
@@ -175,7 +179,7 @@ describe('Redline earnest money under 5%', () => {
       const r = await run({ price: 500000, earnest: 10000, financing })
       expect(r.flag).toBe(false)
       expect(r.mail).toHaveLength(1)
-      expect(r.mail[0].to).toBe(RECIPIENTS.redlineCoordinator)
+      expect(r.mail[0].to).toBe('jane.coordinator@minhome.test') // whoever edits is the coordinator
     }
   })
 
@@ -237,12 +241,12 @@ describe('Harbor & Main closing soon + pending inspection', () => {
   }
 
   it.each([
-    [0, true], [3, true], [6, true], [7, false], [30, false], [-1, false],
+    [0, true], [3, true], [6, true], [7, false], [30, false], [-1, true], [-20, true],
   ])('closing in %i days with pending inspection -> fires: %p', async (days, fires) => {
     const r = await closing(utcDay(days))
     expect(r.flag).toBe(fires)
     expect(r.mail).toHaveLength(fires ? 1 : 0)
-    if (fires) expect(r.mail[0].to).toBe(RECIPIENTS.harborMain)
+    if (fires) expect(r.mail[0].to).toBe(CUSTOMER_EMAILS.harborMain)
   })
 
   it('reads an ISO-string closing date', async () => {
@@ -256,10 +260,16 @@ describe('Harbor & Main closing soon + pending inspection', () => {
     expect((await flags(d)).closingSoonInspectionPending).toBe(true)
   })
 
-  it('does not fire if the inspection is not pending', async () => {
-    const d = await deal('harborMain', { closingDate: utcDay(2), inspectionStatus: 'pending' })
-    await patch(d, [{ key: 'inspectionStatus', value: 'scheduled' }])
+  it('does not fire once the inspection is complete', async () => {
+    const d = await deal('harborMain', { closingDate: utcDay(2) })
+    await patch(d, [{ key: 'inspectionStatus', value: 'complete' }])
     expect(await flags(d)).toEqual({})
+  })
+
+  it('a scheduled (not yet done) inspection counts as unresolved', async () => {
+    const d = await deal('harborMain', { closingDate: utcDay(2) })
+    await patch(d, [{ key: 'inspectionStatus', value: 'scheduled' }])
+    expect((await flags(d)).closingSoonInspectionPending).toBe(true)
   })
 
   it('missing closing date -> nothing; unreadable closing date -> no flag plus skip record', async () => {
@@ -271,8 +281,8 @@ describe('Harbor & Main closing soon + pending inspection', () => {
 })
 
 describe('Harbor & Main cash -> Harbor Title -> email the agent', () => {
-  it('sets the title company, audits it as the rule, and emails the agent', async () => {
-    const d = await deal('harborMain', { financingType: 'conventional', titleCompany: 'Old Title', agentEmail: 'agent@x.test', propertyAddress: '9 Elm' })
+  it('fills the title company when none is chosen, audits it as the rule, and emails the agent', async () => {
+    const d = await deal('harborMain', { financingType: 'conventional', agentEmail: 'agent@x.test', propertyAddress: '9 Elm' })
     await patch(d, [{ key: 'financingType', value: ' CASH ' }])
 
     expect((await fieldsOf(d)).titleCompany).toBe('Harbor Title')
@@ -283,6 +293,13 @@ describe('Harbor & Main cash -> Harbor Title -> email the agent', () => {
 
     const actors = (await AuditLogEntry.find({ transactionId: d._id }).sort({ _id: 1 })).map(a => a.actor)
     expect(actors).toEqual(['jane.coordinator@minhome.test', 'rule:Cash deals use Harbor Title'])
+  })
+
+  it('a title company someone already picked is never overwritten by the cash default', async () => {
+    const d = await deal('harborMain', { financingType: 'conventional', titleCompany: 'Old Title', agentEmail: 'agent@x.test' })
+    await patch(d, [{ key: 'financingType', value: 'cash' }])
+    expect((await fieldsOf(d)).titleCompany).toBe('Old Title')
+    expect(await emails(d)).toHaveLength(0)
   })
 
   it('no title company yet: sets it and emails', async () => {
@@ -316,7 +333,11 @@ describe('Harbor & Main cash -> Harbor Title -> email the agent', () => {
   it('a manual title change emails the agent; same value or clearing does not', async () => {
     const d = await deal('harborMain', { agentEmail: 'agent@x.test', titleCompany: 'A Title' })
     await patch(d, [{ key: 'titleCompany', value: 'B Title' }])
-    expect(await emails(d)).toHaveLength(1)
+    const sent = await emails(d)
+    expect(sent).toHaveLength(1)
+    // the agent hears what it was, not just what it is now
+    expect(sent[0].subject).toMatch(/A Title -> B Title/)
+    expect(sent[0].body).toMatch(/not A Title/)
 
     await patch(d, [{ key: 'titleCompany', value: 'B Title' }])
     expect(await emails(d)).toHaveLength(1)
@@ -331,7 +352,7 @@ describe('customers only get their own rules', () => {
     for (const who of ['redline', 'harborMain'] as const) {
       const d = await deal(who, { financingType: 'fha' })
       await patch(d, [{ key: 'inspectionStatus', value: 'failed' }])
-      expect((await emails(d)).filter(e => e.to === RECIPIENTS.pacificCrest)).toHaveLength(0)
+      expect((await emails(d)).filter(e => e.to === CUSTOMER_EMAILS.pacificCrest)).toHaveLength(0)
     }
   })
 

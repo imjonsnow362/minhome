@@ -7,6 +7,7 @@ import { currentUser } from './middleware/currentUser'
 import { currentCustomer } from './middleware/currentCustomer'
 import { errorHandler } from './middleware/errorHandler'
 import { buildApiRouter } from './routes'
+import { startScheduler } from './services/scheduler'
 
 export function buildApp() {
   const app = express()
@@ -30,6 +31,7 @@ async function main() {
     // eslint-disable-next-line no-console
     console.log(`MinHome API listening on http://localhost:${env.PORT}`)
   })
+  startScheduler()
 }
 
 if (require.main === module) {

@@ -6,9 +6,10 @@ import { SourceOfTruth } from '../models/SourceOfTruth'
 import { TaskDefinition } from '../models/TaskDefinition'
 import { AuditLogEntry } from '../models/AuditLogEntry'
 import { TaskExecution } from '../models/TaskExecution'
+import { RuleState } from '../models/RuleState'
 import { EmailLog } from '../models/EmailLog'
 import { Note } from '../models/Note'
-import { buildTaskDefinitions } from './seedRules'
+import { buildTaskDefinitions, CUSTOMER_EMAILS } from './seedRules'
 
 const daysFromNow = (d: number) => {
   const x = new Date()
@@ -24,6 +25,7 @@ async function clear() {
     TaskDefinition.deleteMany({}),
     AuditLogEntry.deleteMany({}),
     TaskExecution.deleteMany({}),
+    RuleState.deleteMany({}),
     EmailLog.deleteMany({}),
     Note.deleteMany({}),
   ])
@@ -33,9 +35,9 @@ type Customers = { redline: any; pacificCrest: any; harborMain: any }
 
 async function seedCustomers(): Promise<Customers> {
   const [redline, pacificCrest, harborMain] = await Customer.create([
-    { name: 'Redline Realty' },
-    { name: 'Pacific Crest Homes' },
-    { name: 'Harbor & Main' },
+    { name: 'Redline Realty', notificationEmail: CUSTOMER_EMAILS.redline },
+    { name: 'Pacific Crest Homes', notificationEmail: CUSTOMER_EMAILS.pacificCrest },
+    { name: 'Harbor & Main', notificationEmail: CUSTOMER_EMAILS.harborMain },
   ])
   return { redline, pacificCrest, harborMain }
 }

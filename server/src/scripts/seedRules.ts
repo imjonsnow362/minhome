@@ -3,16 +3,13 @@
 
 type Id = unknown // a Mongo ObjectId (or anything mongoose casts to one)
 
-export type SeedCustomerIds = { redline: Id; pacificCrest: Id; harborMain: Id }
-
-// PLACEHOLDER recipients. The requests say "email us" / "email the coordinator"
-// without addresses; ops needs to supply the real ones (edit here, or PATCH the
-// rule's sendEmail `to` via the API).
-export const RECIPIENTS = {
+export const CUSTOMER_EMAILS = {
+  redline: 'ops@redline.test',
   pacificCrest: 'ops@pacificcrest.test',
-  redlineCoordinator: 'coordinator@redline.test',
   harborMain: 'ops@harborandmain.test',
 } as const
+
+export type SeedCustomerIds = { redline: Id; pacificCrest: Id; harborMain: Id }
 
 // "Earnest money is less than 5% of the purchase price"
 const LESS_THAN_5_PERCENT_OF_PRICE = {
@@ -90,7 +87,7 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
         {
           type: 'sendEmail',
           config: {
-            to: RECIPIENTS.redlineCoordinator,
+            to: '{{editor}}',
             subject: 'Low earnest money (FHA): {{propertyAddress}}',
             body: 'Earnest money is {{earnestMoneyAmount}} on a purchase price of {{purchasePrice}} (under 5%). FHA deal, so not flagged.',
           },
@@ -143,7 +140,8 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
       enabled: true,
     },
     {
-      // Watches inspectionStatus only: the event is the inspection failing. Cash,
+      // Fires once when the condition becomes true: the inspection fails on an
+      // FHA/VA deal, or an already-failed deal is switched to FHA/VA. Cash,
       // conventional and unknown financing do not email.
       customerId: pacificCrest,
       name: 'Failed inspection email (FHA/VA)',
@@ -157,7 +155,7 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
         {
           type: 'sendEmail',
           config: {
-            to: RECIPIENTS.pacificCrest,
+            to: '{{customerEmail}}',
             subject: 'Inspection failed ({{financingType}}): {{propertyAddress}}',
             body: 'The inspection failed on a {{financingType}} deal at {{propertyAddress}}.',
           },
@@ -191,15 +189,16 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
       enabled: true,
     },
     {
-      // Closing within 0..6 calendar days (UTC) and inspection still pending.
-      // Past closing dates and exactly 7 days out do not fire.
+      // Closing under 7 calendar days (UTC) away, or already past, with the
+      // inspection not complete (scheduled, pending, failed, unset). Re-judged
+      // daily by the sweep, so it fires as the date arrives without any edit.
+      // Closed/cancelled deals are skipped by the engine. Flag clears on its own.
       customerId: harborMain,
       name: 'Closing soon, inspection pending',
-      description: 'Flag and email when closing is under 7 days away and the inspection is still pending.',
+      description: 'Flag and email when closing is under 7 days away (or past) and the inspection is not complete.',
       watchedKeys: ['closingDate', 'inspectionStatus'],
       predicates: [
-        { key: 'inspectionStatus', op: 'eq', value: 'pending' },
-        { key: 'closingDate', op: 'daysUntilGte', value: 0 },
+        { key: 'inspectionStatus', op: 'ne', value: 'complete' },
         { key: 'closingDate', op: 'daysUntilLt', value: 7 },
       ],
       actions: [
@@ -207,7 +206,7 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
         {
           type: 'sendEmail',
           config: {
-            to: RECIPIENTS.harborMain,
+            to: '{{customerEmail}}',
             subject: 'Closing soon, inspection pending: {{propertyAddress}}',
             body: 'Closing is {{closingDate}} and the inspection is still pending.',
           },
@@ -217,20 +216,28 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
     },
     {
       customerId: harborMain,
+      // A default, not an override: if someone already picked a title company
+      // their choice stands.
       name: 'Cash deals use Harbor Title',
-      description: 'When financing is set to cash, set the title company to Harbor Title.',
+      description: 'When financing is set to cash and no title company is chosen, set it to Harbor Title.',
       watchedKeys: ['financingType'],
-      predicates: [{ key: 'financingType', op: 'eq', value: 'cash' }],
+      predicates: [
+        { key: 'financingType', op: 'eq', value: 'cash' },
+        { key: 'titleCompany', op: 'notExists' },
+      ],
       actions: [{ type: 'setField', config: { key: 'titleCompany', value: 'Harbor Title' } }],
       enabled: true,
     },
     {
+      // First selection: tell the agent where earnest money goes.
       customerId: harborMain,
-      name: 'Title company changed: email agent',
-      description: 'Whenever the title company is set or changes, tell the agent where earnest money is going.',
+      name: 'Title company selected: email agent',
+      description: 'When a title company is first set, tell the agent where earnest money is going.',
       watchedKeys: ['titleCompany'],
+      trigger: 'onEdit',
       predicates: [
         { key: 'titleCompany', op: 'exists' },
+        { key: 'previous.titleCompany', op: 'notExists' },
         { key: 'agentEmail', op: 'exists' },
       ],
       actions: [
@@ -239,7 +246,32 @@ export function buildTaskDefinitions({ redline, pacificCrest, harborMain }: Seed
           config: {
             to: '{{agentEmail}}',
             subject: 'Title company for {{propertyAddress}}: {{titleCompany}}',
-            body: 'The title company is now {{titleCompany}}. Earnest money goes there.',
+            body: 'The title company is {{titleCompany}}. Earnest money goes there.',
+          },
+        },
+      ],
+      enabled: true,
+    },
+    {
+      // Change after one was already picked: the agent may already have given
+      // instructions or wired money to the old company, so say what it was.
+      customerId: harborMain,
+      name: 'Title company changed: email agent',
+      description: 'When the title company changes from one already chosen, tell the agent the old and the new one.',
+      watchedKeys: ['titleCompany'],
+      trigger: 'onEdit',
+      predicates: [
+        { key: 'titleCompany', op: 'exists' },
+        { key: 'previous.titleCompany', op: 'exists' },
+        { key: 'agentEmail', op: 'exists' },
+      ],
+      actions: [
+        {
+          type: 'sendEmail',
+          config: {
+            to: '{{agentEmail}}',
+            subject: 'Title company CHANGED for {{propertyAddress}}: {{prev_titleCompany}} -> {{titleCompany}}',
+            body: 'The title company changed from {{prev_titleCompany}} to {{titleCompany}}. Earnest money now goes to {{titleCompany}}, not {{prev_titleCompany}}. If you already sent funds or instructions to {{prev_titleCompany}}, contact us right away.',
           },
         },
       ],

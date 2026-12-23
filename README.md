@@ -80,15 +80,30 @@ authentication.
 - Predicates are ANDed. There is no OR; use `in [fha, va]` or two rules.
 - Limits: see `limits` in `/meta` (including 100 rules per customer).
   Invalid rules, rules that watch what they set, and rule loops are rejected.
-- Rules fire when a watched field is edited. Time passing is not an event:
-  "closing in under 7 days" is evaluated when `closingDate` or
-  `inspectionStatus` changes, not as the days tick by. No scheduler exists.
+- Rules wake when a field they depend on is edited, and a daily-ish sweep (hourly
+  tick, `taskService.sweep`) re-judges time-based rules ("closing in under 7 days")
+  so a deal drifting into the window fires with no edit. Closed and cancelled
+  deals are skipped entirely.
+- Default `trigger: "onTrue"`: actions run when the condition BECOMES true, not on
+  every edit while it stays true. If it goes false and true again, it runs again.
+  Such rules also wake on every field their predicates read. `trigger: "onEdit"` is
+  for event-style rules (only `watchedKeys` wake it; runs on each matching edit).
+- Flags set by a rule are cleared when its condition stops being true (unless
+  another still-true rule raises the same flag).
+- Email templates: any field `{{agentEmail}}`, `{{editor}}` (who made the edit,
+  the coordinator), `{{customerEmail}}` (`Customer.notificationEmail`, set at
+  onboarding), `{{prev_titleCompany}}` (value before the edit). Predicate key
+  `previous.<field>` (`exists`/`notExists`) tests the value before the edit.
 
 ### Spec interpretations in the seeded rules
 
-- Harbor & Main "closing soon": fires for closing dates 0 to 6 days away.
-  Already-past dates do not fire.
-- Pacific Crest failed inspection: triggered by the inspection failing, so a
-  later change to FHA/VA on an already-failed deal does not email.
-- Email recipients ("email us") are placeholders in `server/src/scripts/seedRules.ts`.
-  Ops must supply real addresses (edit there, or PATCH the rule).
+- Harbor & Main "closing soon": closing under 7 calendar days away (UTC) or already
+  past, and inspection not complete (scheduled, pending, failed, unset). Flag and
+  email once as it becomes true; flag clears when the inspection completes.
+- Pacific Crest failed inspection on FHA/VA: emails once when the condition becomes
+  true, including when an already-failed deal is switched to FHA/VA.
+- "Email us" goes to the customer's `notificationEmail`; "email the coordinator" goes
+  to whoever made the edit.
+- Cash deals default the title company to Harbor Title only when none is chosen.
+  Changing an existing title company emails the agent the old and new company.
+- Pacific Crest high-value threshold is $750k with `gte`: exactly $750k is flagged.

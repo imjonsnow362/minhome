@@ -8,6 +8,8 @@ export const PREDICATE_OPS = [
 
 export const ACTION_TYPES = ['sendEmail', 'setFlag', 'createNote', 'setField'] as const
 
+export const TRIGGERS = ['onTrue', 'onEdit'] as const
+
 const predicateSchema = new Schema(
   {
     key: { type: String, required: true },
@@ -33,6 +35,7 @@ const taskDefinitionSchema = new Schema(
     watchedKeys: { type: [String], default: [] },
     predicates: { type: [predicateSchema], default: [] },
     actions: { type: [actionSchema], default: [] },
+    trigger: { type: String, enum: TRIGGERS, default: 'onTrue' },
     enabled: { type: Boolean, default: true },
   },
   { timestamps: true },

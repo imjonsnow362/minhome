@@ -14,6 +14,7 @@ export type ActionContext = {
   depth?: number
   chain?: string[]
   now?: Date
+  editor?: string
 }
 
 export type ActionResult = {

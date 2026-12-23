@@ -1,5 +1,5 @@
 import { Note } from '../../models/Note'
-import { resolveTemplate } from './templating'
+import { resolveTemplate, templateVars } from './templating'
 import type { ActionContext, ActionResult } from './index'
 
 type Config = { body: string }
@@ -8,7 +8,7 @@ export async function createNote(config: Config, ctx: ActionContext): Promise<Ac
   if (!config?.body) {
     throw new Error('createNote config requires body')
   }
-  const fields = (ctx.sot.fields ?? {}) as Record<string, unknown>
+  const fields = await templateVars(ctx)
   await Note.create({
     transactionId: ctx.transaction._id,
     body: resolveTemplate(config.body, fields),

@@ -34,6 +34,7 @@ export async function setField(config: Config, ctx: ActionContext): Promise<Acti
     now: ctx.now,
     depth: depth + 1,
     chain: ctx.chain,
+    editor: ctx.editor,
   })
   return { type: 'setField', status: 'ok' }
 }

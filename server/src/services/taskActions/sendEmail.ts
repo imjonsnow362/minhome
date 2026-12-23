@@ -1,5 +1,5 @@
 import { EmailLog } from '../../models/EmailLog'
-import { resolveTemplate } from './templating'
+import { resolveTemplate, templateVars } from './templating'
 import type { ActionContext, ActionResult } from './index'
 
 type Config = { to: string; subject: string; body: string }
@@ -8,7 +8,7 @@ export async function sendEmail(config: Config, ctx: ActionContext): Promise<Act
   if (!config?.to || !config?.subject || !config?.body) {
     throw new Error('sendEmail config requires to, subject, body')
   }
-  const fields = (ctx.sot.fields ?? {}) as Record<string, unknown>
+  const fields = await templateVars(ctx)
   const to = resolveTemplate(config.to, fields).trim()
   if (!to) throw new Error(`sendEmail recipient is empty after resolving "${config.to}"`)
   await EmailLog.create({

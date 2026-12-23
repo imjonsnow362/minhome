@@ -3,6 +3,8 @@ import { objectId } from './common'
 import { SOT_FIELD_BY_KEY, SOT_FIELD_KEYS, SotFieldType } from '../config/sotSchema'
 import { readFieldValue } from '../services/ruleEval/fieldValue'
 import { toNumber } from '../services/ruleEval/coerce'
+import { TEMPLATE_VARS, PREV_PREFIX } from '../services/taskActions/templating'
+import { TRIGGERS } from '../models/TaskDefinition'
 
 export const LIMITS = {
   watchedKeys: 20,
@@ -40,6 +42,11 @@ export const predicateSchema = z
     const fail = (message: string, path: (string | number)[] = ['value']) => {
       ctx.addIssue({ code: 'custom', path, message })
       return z.NEVER
+    }
+    if (p.key.startsWith('previous.')) {
+      if (!SOT_FIELD_BY_KEY[p.key.slice('previous.'.length)]) return fail(`unknown SOT field "${p.key}"`, ['key'])
+      if (!PRESENCE_OPS.includes(p.op)) return fail('previous.<field> supports only exists / notExists', ['op'])
+      return { key: p.key, op: p.op }
     }
     const field = SOT_FIELD_BY_KEY[p.key]
     if (!field) return fail(`unknown SOT field "${p.key}"`, ['key'])
@@ -95,7 +102,10 @@ const templateText = (max: number) =>
     .superRefine((text, ctx) => {
       if (text.trim() === '') ctx.addIssue({ code: 'custom', message: 'must not be blank' })
       for (const m of text.matchAll(PLACEHOLDER)) {
-        if (!SOT_FIELD_BY_KEY[m[1]]) ctx.addIssue({ code: 'custom', message: `unknown field in template: {{${m[1]}}}` })
+        const name = m[1]
+        const known = SOT_FIELD_BY_KEY[name] || (TEMPLATE_VARS as readonly string[]).includes(name) ||
+          (name.startsWith(PREV_PREFIX) && !!SOT_FIELD_BY_KEY[name.slice(PREV_PREFIX.length)])
+        if (!known) ctx.addIssue({ code: 'custom', message: `unknown field in template: {{${m[1]}}}` })
       }
       if (/\{\{|\}\}/.test(text.replace(PLACEHOLDER, ''))) {
         ctx.addIssue({ code: 'custom', message: 'malformed {{placeholder}}' })
@@ -171,6 +181,7 @@ const taskDefinitionShape = z.object({
   watchedKeys,
   predicates: z.array(predicateSchema).max(LIMITS.predicates).default([]),
   actions: z.array(actionSchema).min(1, 'a rule needs at least one action').max(LIMITS.actions),
+  trigger: z.enum(TRIGGERS).default('onTrue'),
   enabled: z.boolean().default(true),
 })
 

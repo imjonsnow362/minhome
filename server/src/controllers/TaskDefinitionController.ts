@@ -77,7 +77,7 @@ export const TaskDefinitionController = {
         throw new ForbiddenError('A rule cannot be moved to another customer')
       }
 
-      const touchesLogic = 'watchedKeys' in patch || 'predicates' in patch || 'actions' in patch || patch.enabled === true
+      const touchesLogic = 'watchedKeys' in patch || 'trigger' in patch || 'predicates' in patch || 'actions' in patch || patch.enabled === true
       let toSave: Record<string, unknown> = patch
       if (touchesLogic) {
         const current = existing.toObject()
@@ -88,6 +88,7 @@ export const TaskDefinitionController = {
           watchedKeys: current.watchedKeys,
           predicates: current.predicates,
           actions: current.actions,
+          trigger: current.trigger,
           enabled: current.enabled,
           ...patch,
         })
@@ -123,6 +124,17 @@ export const TaskDefinitionController = {
         compare: 'number, or { field, factor } to compare with another numeric field (e.g. 5% of price)',
         daysUntil: 'whole calendar days (UTC) from today to the date',
       },
+      templateVars: {
+        field: 'any source-of-truth field, e.g. {{agentEmail}}',
+        editor: 'email of whoever made the edit (the coordinator); falls back to customerEmail on scheduled runs',
+        customerEmail: "the customer's notification address",
+        prev_field: 'value a field had before the triggering edit, e.g. {{prev_titleCompany}}',
+      },
+      trigger: {
+        onTrue: 'default: act when the condition becomes true; flags set by the rule clear when it stops being true',
+        onEdit: 'act on every edit of a watched field while the condition is true (event-style rules)',
+      },
+      predicateKeys: 'previous.<field> (exists / notExists) tests the value before the triggering edit',
       limits: LIMITS,
     })
   },
